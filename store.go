@@ -143,12 +143,15 @@ type Store struct {
 	recoveryIndex  map[string]string    // recoveryCode -> accountId
 	recoveryFails  map[string]failState // deviceId -> brute-force protection
 	scopes         map[string]*scopeState
+	tankStats      map[string]*TankStats
+	tankScopes     map[string]*tankScopeState
 
-	dirtyMu    sync.Mutex
-	dirtyQueue map[string]Player
-	flushCh    chan struct{}
-	stopCh     chan struct{}
-	wg         sync.WaitGroup
+	dirtyMu        sync.Mutex
+	dirtyQueue     map[string]Player
+	dirtyTankQueue map[string]TankStats
+	flushCh        chan struct{}
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
 }
 
 func NormalizeNickname(raw string) string {
@@ -341,7 +344,10 @@ func OpenStore(dbPath string) (*Store, error) {
 		recoveryIndex:  make(map[string]string, 1024),
 		recoveryFails:  make(map[string]failState, 128),
 		scopes:         make(map[string]*scopeState, 4),
+		tankStats:      make(map[string]*TankStats, 1024),
+		tankScopes:     make(map[string]*tankScopeState, 2),
 		dirtyQueue:     make(map[string]Player, 256),
+		dirtyTankQueue: make(map[string]TankStats, 256),
 		flushCh:        make(chan struct{}, 1),
 		stopCh:         make(chan struct{}),
 	}
@@ -349,6 +355,16 @@ func OpenStore(dbPath string) (*Store, error) {
 		s.scopes[sc] = &scopeState{
 			rankMap: make(map[string]int, 1024),
 		}
+	}
+	for _, sc := range validTankScopes {
+		s.tankScopes[sc] = &tankScopeState{
+			rankMap: make(map[string]int, 1024),
+		}
+	}
+
+	if err := s.initTankSchema(); err != nil {
+		db.Close()
+		return nil, err
 	}
 
 	if err := s.loadAllFromSQLite(); err != nil {
@@ -429,7 +445,7 @@ func (s *Store) loadAllFromSQLite() error {
 		}
 		s.rebuildTop30CacheLocked(sc, st)
 	}
-	return nil
+	return s.loadTankFromSQLite()
 }
 
 func (s *Store) resolveAccountIDLocked(deviceID string) string {
@@ -643,12 +659,14 @@ func (s *Store) batchFlushLoop() {
 
 func (s *Store) FlushNow() error {
 	s.dirtyMu.Lock()
-	if len(s.dirtyQueue) == 0 {
+	if len(s.dirtyQueue) == 0 && len(s.dirtyTankQueue) == 0 {
 		s.dirtyMu.Unlock()
 		return nil
 	}
 	batch := s.dirtyQueue
+	tankBatch := s.dirtyTankQueue
 	s.dirtyQueue = make(map[string]Player, 256)
+	s.dirtyTankQueue = make(map[string]TankStats, 256)
 	s.dirtyMu.Unlock()
 
 	tx, err := s.db.Begin()
@@ -657,6 +675,12 @@ func (s *Store) FlushNow() error {
 	}
 	for _, p := range batch {
 		if err := s.upsertPlayerSQLite(tx, p); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	for _, ts := range tankBatch {
+		if err := s.upsertTankSQLite(tx, ts); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -935,6 +959,7 @@ func (s *Store) SetNickname(deviceID, rawNickname, deviceModel string) (Player, 
 			}
 		}
 	}
+	s.refreshTankScopesForAccountLocked(accID, hadNickname)
 
 	return p.clone(), s.scopes["total"].rankMap[accID], nil
 }

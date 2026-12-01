@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	healthPayload      = []byte(`{"ok":true,"service":"saolei-leaderboard","engine":"go-sqlite-wal"}`)
+	healthPayload      = []byte(`{"ok":true,"service":"saolei-leaderboard","engine":"go-sqlite-wal","games":["saolei","tank"]}`)
 	notFoundPayload    = []byte(`{"ok":false,"code":"NOT_FOUND","message":"接口不存在"}`)
 	invalidJSONPayload = []byte(`{"ok":false,"code":"INVALID_JSON","message":"JSON格式错误"}`)
 )
@@ -72,6 +72,25 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if path == "/api/tank/leaderboard" {
+			q := r.URL.Query()
+			scope := q.Get("scope")
+			deviceID := q.Get("deviceId")
+			limit := 30
+			if raw := q.Get("limit"); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil {
+					limit = n
+				}
+			}
+			b, err := srv.store.GetTankLeaderboardJSON(scope, deviceID, limit)
+			if err != nil {
+				writeRawJSON(w, http.StatusInternalServerError, []byte(`{"ok":false,"code":"INTERNAL_ERROR","message":"榜单读取失败"}`))
+				return
+			}
+			writeRawJSON(w, http.StatusOK, b)
+			return
+		}
+
 		if path == "/api/health" {
 			writeRawJSON(w, http.StatusOK, healthPayload)
 			return
@@ -88,6 +107,23 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"ok":     true,
 				"player": player,
 				"rank":   rank,
+			})
+			return
+		}
+
+		if strings.HasPrefix(path, "/api/tank/player/") {
+			rawID := path[len("/api/tank/player/"):]
+			deviceID, err := url.PathUnescape(rawID)
+			if err != nil {
+				deviceID = rawID
+			}
+			player, tank, bestRank, totalRank := srv.store.GetTankPlayer(deviceID)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":        true,
+				"player":    player,
+				"tank":      tank,
+				"bestRank":  bestRank,
+				"totalRank": totalRank,
 			})
 			return
 		}
@@ -130,6 +166,37 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if path == "/api/tank/score" {
+			var req struct {
+				DeviceID    string `json:"deviceId"`
+				Nickname    string `json:"nickname"`
+				DeviceModel string `json:"deviceModel"`
+				Score       int    `json:"score"`
+				Wave        int    `json:"wave"`
+				Kills       int    `json:"kills"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				writeRawJSON(w, http.StatusBadRequest, invalidJSONPayload)
+				return
+			}
+			isNewBest, player, tank, bestRank, totalRank, apiErr := srv.store.SubmitTankScore(
+				req.DeviceID, req.Nickname, req.DeviceModel, req.Score, req.Wave, req.Kills,
+			)
+			if apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":        true,
+				"isNewBest": isNewBest,
+				"player":    player,
+				"tank":      tank,
+				"bestRank":  bestRank,
+				"totalRank": totalRank,
+			})
+			return
+		}
+
 		if path == "/api/player/nickname" {
 			var req struct {
 				DeviceID    string `json:"deviceId"`
@@ -149,6 +216,31 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"ok":     true,
 				"player": player,
 				"rank":   rank,
+			})
+			return
+		}
+
+		if path == "/api/tank/nickname" {
+			var req struct {
+				DeviceID    string `json:"deviceId"`
+				Nickname    string `json:"nickname"`
+				DeviceModel string `json:"deviceModel"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				writeRawJSON(w, http.StatusBadRequest, invalidJSONPayload)
+				return
+			}
+			player, _, apiErr := srv.store.SetNickname(req.DeviceID, req.Nickname, req.DeviceModel)
+			if apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+			_, _, bestRank, totalRank := srv.store.GetTankPlayer(req.DeviceID)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":        true,
+				"player":    player,
+				"bestRank":  bestRank,
+				"totalRank": totalRank,
 			})
 			return
 		}
