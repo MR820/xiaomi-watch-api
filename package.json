@@ -1,0 +1,12 @@
+{
+  "name": "saolei-leaderboard-server",
+  "version": "1.0.0",
+  "description": "小米手环 10 / 10 Pro 扫雷全网在线排行榜后端服务（零外部依赖）",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
