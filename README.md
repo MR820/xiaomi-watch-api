@@ -1,20 +1,20 @@
-# Xiaomi Watch / Band 扫雷全网在线排行榜后端 API
+# 小米手环 10 / 10 Pro 扫雷排行榜后端（Go + SQLite WAL 内存加速版）
 
-适配小米手环 10 / 10 Pro 扫雷快应用的零外部依赖高性能 Node.js 后端服务（域名：`api-watch.seqandchem.com`）。
+纯 Go 实现（零 CGO 依赖），采用 **SQLite (WAL 模式) + 内存无锁 `atomic.Pointer` 热榜缓存 + 二分增量有序索引 + 50ms 微批事务落盘**，100% 兼容手环端 `/api/*` 协议。
 
-## 特性
-- **唯一设备号绑定 & 全局不重复昵称**：大小写不敏感查重，冲突返回 `409 NICKNAME_TAKEN`。
-- **极致性能**：分维度增量有序索引 + Top30 预序列化 `Buffer` 缓存 + 异步防抖原子落盘。
+## 核心架构
+- **数据库层**：`modernc.org/sqlite` 开启 `WAL` + `synchronous=NORMAL` + `mmap_size=256MB` + `64MB cache_size`，通过 `nickname_lower TEXT UNIQUE` 索引在数据库层硬约束昵称全局不重复。
+- **读热榜（零锁）**：`GET /api/leaderboard` 走 `atomic.Pointer[[]byte]` 预序列化 Top30 JSON 缓存，无锁、零内存分配直出。
+- **写成绩（微批事务）**：内存二分增量更新有序数组并即时刷新排名，通过后台 50ms / 128 条微批通道合并写入 SQLite WAL 事务，退出时自动刷盘。
+- **改昵称（强一致）**：同步事务写入 SQLite 并触发 `UNIQUE` 校验，冲突直接返回 `409 NICKNAME_TAKEN`。
 
-## 接口一览
-- `GET /api/health` — 健康检查
-- `GET /api/player/:deviceId` — 查询玩家档案与全网排名
-- `POST /api/player/nickname` — 绑定/修改唯一昵称 `{ deviceId, nickname, deviceModel }`
-- `POST /api/score` — 上报通关成绩 `{ deviceId, difficulty, timeSeconds, deviceModel }`
-- `GET /api/leaderboard?scope=total|easy|medium|hard&deviceId=...&limit=30` — 获取全网排行榜
-
-## 启动与部署
+## 本地运行与测试
 ```bash
-npm start
-# 或在服务器上部署：参见 deploy/ 目录下的 systemd 与 Nginx 配置
+go mod tidy
+go test -v -bench=. -benchmem ./...
+go run .
 ```
+
+## 环境变量
+- `ADDR`：监听地址（默认 `127.0.0.1:8787`）
+- `DB_PATH`：SQLite 数据库文件路径（默认 `./data/leaderboard.db`）
